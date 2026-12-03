@@ -429,8 +429,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
                 }
             }
 
-            // TODO:MSFT:20642297 - Support infinite scrollback here, if HistorySize is -1
-            _terminal->Create(viewportSize, Utils::ClampToShortMax(_settings.HistorySize(), 0), *_renderer);
+            _terminal->Create(viewportSize, _settings.HistorySize(), *_renderer);
             _terminal->UpdateSettings(_settings);
 
             if (SwapChainChanged)
@@ -523,7 +522,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
     // - wstr: the string of characters to write to the terminal connection.
     // Return Value:
     // - <none>
-    void ControlCore::SendInput(const std::wstring_view wstr)
+    void ControlCore::_sendInput(const std::wstring_view wstr)
     {
         if (wstr.empty())
         {
@@ -579,7 +578,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         }
         if (out)
         {
-            SendInput(*out);
+            _sendInput(*out);
             return true;
         }
         return false;
@@ -740,7 +739,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         }
         if (out)
         {
-            SendInput(*out);
+            _sendInput(*out);
             return true;
         }
         return false;
@@ -759,7 +758,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         }
         if (out)
         {
-            SendInput(*out);
+            _sendInput(*out);
             return true;
         }
         return false;
@@ -890,20 +889,33 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         // to update something, then lock again to write the terminal.
 
         _lastHoveredCell = terminalPosition;
-        uint16_t newId{ 0u };
-        // we can't use auto here because we're pre-declaring newInterval.
-        decltype(_terminal->GetHyperlinkIntervalFromViewportPosition({})) newInterval{ std::nullopt };
+        ::Microsoft::Terminal::Core::Terminal::HyperlinkInfo newLink;
+
         if (terminalPosition.has_value())
         {
             const auto lock = _terminal->LockForReading();
-            newId = _terminal->GetHyperlinkIdAtViewportPosition(*terminalPosition);
-            newInterval = _terminal->GetHyperlinkIntervalFromViewportPosition(*terminalPosition);
+            const til::rect viewport{ _terminal->GetViewport().Dimensions() };
+
+            if (viewport.contains(*terminalPosition))
+            {
+                newLink = _terminal->GetHyperlinkInfoAtViewportPosition(*terminalPosition);
+            }
+            else
+            {
+                // Clicks in the padding shouldn't open links at the edges.
+            }
         }
 
         // If the hyperlink ID changed or the interval changed, trigger a redraw all
         // (so this will happen both when we move onto a link and when we move off a link)
-        if (newId != _lastHoveredId ||
-            (newInterval != _lastHoveredInterval))
+        const auto linkChanged = newLink.id != _lastHoveredLink.id || newLink.interval != _lastHoveredLink.interval;
+        // GH#11735: The hyperlink tooltip needs to cover the hovered part of the link,
+        // which changes when moving between rows of a link that spans multiple rows.
+        const auto rectChanged = newLink.rect != _lastHoveredLink.rect;
+
+        _lastHoveredLink = newLink;
+
+        if (linkChanged)
         {
             // Introduce scope for lock - we don't want to raise the
             // HoveredHyperlinkChanged event under lock, because then handlers
@@ -912,13 +924,14 @@ namespace winrt::Microsoft::Terminal::Control::implementation
             {
                 const auto lock = _terminal->LockForWriting();
 
-                _lastHoveredId = newId;
-                _lastHoveredInterval = newInterval;
-                _renderer->UpdateHyperlinkHoveredId(newId);
-                _renderer->UpdateLastHoveredInterval(newInterval);
+                _renderer->UpdateHyperlinkHoveredId(newLink.id);
+                _renderer->UpdateLastHoveredInterval(newLink.interval);
                 _renderer->TriggerRedrawAll();
             }
+        }
 
+        if (linkChanged || rectChanged)
+        {
             HoveredHyperlinkChanged.raise(*this, nullptr);
         }
     }
@@ -926,6 +939,12 @@ namespace winrt::Microsoft::Terminal::Control::implementation
     std::wstring ControlCore::GetHyperlink(const Core::Point pos) const
     {
         const auto lock = _terminal->LockForReading();
+        const til::rect viewport{ _terminal->GetViewport().Dimensions() };
+        // Clicks in the padding shouldn't open links at the edges.
+        if (!viewport.contains(til::point{ pos }))
+        {
+            return {};
+        }
         return _terminal->GetHyperlinkAtViewportPosition(til::point{ pos });
     }
 
@@ -941,9 +960,9 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         return {};
     }
 
-    Windows::Foundation::IReference<Core::Point> ControlCore::HoveredCell() const
+    til::rect ControlCore::HoveredHyperlinkRect() const noexcept
     {
-        return _lastHoveredCell.has_value() ? Windows::Foundation::IReference<Core::Point>{ _lastHoveredCell.value().to_core_point() } : nullptr;
+        return _lastHoveredLink.rect;
     }
 
     // Method Description:
@@ -1513,24 +1532,34 @@ namespace winrt::Microsoft::Terminal::Control::implementation
     // Method Description:
     // - Pre-process text pasted (presumably from the clipboard)
     //   before sending it over the terminal's connection.
-    void ControlCore::PasteText(const winrt::hstring& hstr)
+    void ControlCore::WriteInputString(const std::wstring_view& str, WriteInputStringType type)
     {
-        using namespace ::Microsoft::Console::Utils;
-
-        auto filtered = FilterStringForPaste(hstr, CarriageReturnNewline | ControlCodes);
-        if (BracketedPasteEnabled())
+        switch (type)
         {
-            filtered.insert(0, L"\x1b[200~");
-            filtered.append(L"\x1b[201~");
+        case WriteInputStringType::Clipboard:
+        {
+            using namespace ::Microsoft::Console::Utils;
+
+            auto filtered = FilterStringForPaste(str, CarriageReturnNewline | ControlCodes);
+            if (BracketedPasteEnabled())
+            {
+                filtered.insert(0, L"\x1b[200~");
+                filtered.append(L"\x1b[201~");
+            }
+
+            // It's important to not hold the terminal lock while calling this function as sending the data may take a long time.
+            _sendInput(filtered);
+
+            const auto lock = _terminal->LockForWriting();
+            _terminal->ClearSelection();
+            _updateSelectionUI();
+            _terminal->TrySnapOnInput();
+            return;
         }
-
-        // It's important to not hold the terminal lock while calling this function as sending the data may take a long time.
-        SendInput(filtered);
-
-        const auto lock = _terminal->LockForWriting();
-        _terminal->ClearSelection();
-        _updateSelectionUI();
-        _terminal->TrySnapOnInput();
+        case WriteInputStringType::Raw:
+            _sendInput(str);
+            return;
+        }
     }
 
     FontInfo ControlCore::GetFont() const
@@ -2272,7 +2301,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
                     // Sending input requires that we're unlocked, because
                     // writing the input pipe may block indefinitely.
                     const auto suspension = _terminal->SuspendLock();
-                    SendInput(buffer);
+                    _sendInput(buffer);
                 }
             }
         }

@@ -128,8 +128,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         til::color ForegroundColor() const;
         til::color BackgroundColor() const;
 
-        void SendInput(std::wstring_view wstr);
-        void PasteText(const winrt::hstring& hstr);
+        void WriteInputString(const std::wstring_view& str, WriteInputStringType type);
         bool CopySelectionToClipboard(bool singleLine, bool withControlSequences, const CopyFormat formats);
         void SelectAll();
         void ClearSelection();
@@ -152,7 +151,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         void ClearHoveredCell();
         std::wstring GetHyperlink(const Core::Point position) const;
         winrt::hstring HoveredUriText() const;
-        Windows::Foundation::IReference<Core::Point> HoveredCell() const;
+        til::rect HoveredHyperlinkRect() const noexcept;
 
         ::Microsoft::Console::Render::IRenderData* GetRenderData() const;
 
@@ -335,6 +334,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
 
         void _handleControlC();
         void _sendInputToConnection(std::wstring_view wstr);
+        void _sendInput(std::wstring_view wstr);
 
 #pragma region TerminalCoreCallbacks
         void _terminalWarningBell();
@@ -432,10 +432,9 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         til::point _contextMenuBufferPosition{ 0, 0 };
         Windows::Foundation::Collections::IVector<hstring> _cachedQuickFixes{ nullptr };
         ::Search _searcher;
-        std::optional<interval_tree::IntervalTree<til::point, size_t>::interval> _lastHoveredInterval;
         std::optional<wchar_t> _leadingSurrogate;
         std::optional<til::point> _lastHoveredCell;
-        uint16_t _lastHoveredId{ 0 };
+        ::Microsoft::Terminal::Core::Terminal::HyperlinkInfo _lastHoveredLink;
         std::atomic<bool> _initializedTerminal{ false };
         bool _isReadOnly{ false };
         bool _closing{ false };

@@ -178,6 +178,7 @@ void SCREEN_INFORMATION::s_RemoveScreenBuffer(_In_ SCREEN_INFORMATION* const pSc
     auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
 
     gci.GetActiveInputBuffer()->WaitQueue.CancelWaitersForScreenBuffer(pScreenInfo);
+    gci.OutputQueue.CancelWaitersForScreenBuffer(pScreenInfo);
 
     if (pScreenInfo == gci.ScreenBuffers)
     {
@@ -542,7 +543,7 @@ void SCREEN_INFORMATION::_setDesiredFont(FontInfoDesired newFont)
             newFont.SetFaceName(faceName);
             // If we're assigning a default true type font name, make sure the family is also set to TrueType
             // to help GDI select the appropriate font when we actually create it.
-            newFont.SetFamily(TMPF_TRUETYPE);
+            newFont.SetFamily(FF_MODERN | TMPF_VECTOR | TMPF_TRUETYPE);
         }
     }
 
@@ -2154,10 +2155,10 @@ void SCREEN_INFORMATION::SetViewport(const Viewport& newViewport,
     // MSFT-33471786, GH#13193:
     // newViewport may reside anywhere outside of the valid coordScreenBufferSize.
     // For instance it might be scrolled down more than our text buffer allows to be scrolled.
-    const auto cx = gsl::narrow_cast<SHORT>(std::clamp(viewportRect.width(), 1, coordScreenBufferSize.width));
-    const auto cy = gsl::narrow_cast<SHORT>(std::clamp(viewportRect.height(), 1, coordScreenBufferSize.height));
-    const auto x = gsl::narrow_cast<SHORT>(std::clamp(viewportRect.left, 0, coordScreenBufferSize.width - cx));
-    const auto y = gsl::narrow_cast<SHORT>(std::clamp(viewportRect.top, 0, coordScreenBufferSize.height - cy));
+    const auto cx = std::clamp(viewportRect.width(), 1, coordScreenBufferSize.width);
+    const auto cy = std::clamp(viewportRect.height(), 1, coordScreenBufferSize.height);
+    const auto x = std::clamp(viewportRect.left, 0, coordScreenBufferSize.width - cx);
+    const auto y = std::clamp(viewportRect.top, 0, coordScreenBufferSize.height - cy);
 
     _CommitViewport(Viewport::FromExclusive({ x, y, x + cx, y + cy }));
 
